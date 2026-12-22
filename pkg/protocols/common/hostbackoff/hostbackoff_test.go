@@ -466,3 +466,28 @@ func TestWaitUntilWaitsForEarliestWithoutBackoffState(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, governor.WaitUntil(ctx, "fresh.test", time.Now().Add(time.Hour)), context.Canceled)
 }
+
+func TestRecoveryStatusesShrinkTheDelay(t *testing.T) {
+	const host = "example.com:443"
+	delayAfter := func(cfg Config, statuses ...int) time.Duration {
+		g := New(cfg)
+		for _, status := range statuses {
+			g.Observe(host, status, 0, nil)
+		}
+		return g.Delay(host)
+	}
+	notFound := Config{RecoveryStatuses: []int{http.StatusNotFound}}
+
+	require.Equal(t, DefaultStep, delayAfter(Config{}, http.StatusTooManyRequests, http.StatusNotFound))
+	require.Zero(t, delayAfter(notFound, http.StatusTooManyRequests, http.StatusNotFound))
+	require.Equal(t, DefaultStep, delayAfter(notFound, http.StatusTooManyRequests, http.StatusBadRequest))
+
+	// a listed 429 is still the host asking for less traffic
+	tooMany := Config{RecoveryStatuses: []int{http.StatusTooManyRequests}}
+	require.Equal(t, 2*DefaultStep, delayAfter(tooMany, http.StatusTooManyRequests, http.StatusTooManyRequests))
+
+	// and does not restart the count of 403s in a row
+	tooMany.ForbiddenStreak = 2
+	require.Equal(t, 2*DefaultStep,
+		delayAfter(tooMany, http.StatusForbidden, http.StatusTooManyRequests, http.StatusForbidden))
+}
